@@ -419,19 +419,22 @@ EXECUTION_MODES = {
     "orient_only": {
         "name": "Orientation Only",
         "description": "Only run orientation correction",
-        "tasks": ["task_1_orientation_correction"]
+        "tasks": ["task_1_orientation_correction"],
+        "standalone_mode": True  # Allow task to run without dependencies
     },
     
     "skew_only": {
         "name": "Skew Detection Only",
         "description": "Only run skew detection and correction",
-        "tasks": ["task_2_skew_detection"]
+        "tasks": ["task_2_skew_detection"],
+        "standalone_mode": True  # Allow task to run without dependencies
     },
     
     "crop_only": {
         "name": "Cropping Only", 
         "description": "Only run document cropping",
-        "tasks": ["task_3_cropping"]
+        "tasks": ["task_3_cropping"],
+        "standalone_mode": True  # Allow task to run without dependencies
     },
     
     "orient_and_skew": {

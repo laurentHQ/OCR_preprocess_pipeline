@@ -104,6 +104,157 @@ class IntelligentDocumentProcessor:
         print(f"📁 Prepared {len(images_to_process)} page images for processing")
         return images_to_process
     
+    def group_files_by_document(self, input_files):
+        """Group input files by their source document"""
+        document_groups = {}
+        
+        for file_type, file_path in input_files:
+            # Extract document name from path
+            if 'pdf_pages' in file_path:
+                # For PDF pages: temp/pdf_pages/document_name/page_0001.png
+                path_parts = Path(file_path).parts
+                pdf_pages_idx = path_parts.index('pdf_pages')
+                if pdf_pages_idx + 1 < len(path_parts):
+                    doc_name = path_parts[pdf_pages_idx + 1]  # document folder name
+                else:
+                    doc_name = Path(file_path).stem
+            else:
+                # For direct images: use filename without extension
+                doc_name = Path(file_path).stem
+            
+            if doc_name not in document_groups:
+                document_groups[doc_name] = []
+            document_groups[doc_name].append((file_type, file_path))
+        
+        return document_groups
+    
+    def process_single_file_consolidated(self, file_info, mode_name, doc_name, doc_output_folder):
+        """Process a single file for consolidated document output"""
+        file_type, file_path = file_info
+        filename = os.path.basename(file_path)
+        
+        try:
+            print(f"🔄 Processing {filename} in worker {os.getpid()}")
+            
+            # Create unique temp folder for this file to avoid conflicts
+            file_temp_folder = os.path.join(self.temp_folder, f"worker_{os.getpid()}_{filename}")
+            os.makedirs(file_temp_folder, exist_ok=True)
+            
+            # Initialize pipeline for this file (temp processing)
+            pipeline = DocumentProcessingPipeline(
+                input_folder=self.input_folder,
+                output_folder=file_temp_folder,  # Use temp for processing
+                temp_folder=file_temp_folder
+            )
+            
+            # Configure pipeline for the specified mode
+            self._configure_pipeline_for_mode(pipeline, mode_name)
+            
+            # 🔧 APPLY QUALITY FIXES - This prevents blur and gray backgrounds
+            apply_document_config(pipeline, filename)
+            
+            # Process only this file
+            start_time = time.time()
+            
+            # Get task manager and run the configured tasks
+            task_manager = pipeline.get_task_manager()
+            if not task_manager:
+                return {
+                    'filename': filename,
+                    'status': 'failed',
+                    'error': 'Task manager not available',
+                    'duration': 0,
+                    'file_path': file_path,
+                    'temp_folder': file_temp_folder
+                }
+            
+            # Get enabled tasks for this mode
+            mode_config = get_execution_mode(mode_name)
+            enabled_tasks = mode_config['tasks']
+            standalone_mode = mode_config.get('standalone_mode', False)
+            
+            # Run the task chain
+            result = task_manager.run_task_chain(enabled_tasks, file_path, 'image', file_temp_folder, standalone_mode)
+            
+            processing_time = time.time() - start_time
+            
+            return {
+                'filename': filename,
+                'status': 'completed',
+                'result': result,
+                'duration': processing_time,
+                'file_path': file_path,
+                'temp_folder': file_temp_folder,
+                'enabled_tasks': enabled_tasks
+            }
+            
+        except Exception as e:
+            print(f"❌ Error processing {filename}: {str(e)}")
+            return {
+                'filename': filename,
+                'status': 'failed',
+                'error': str(e),
+                'duration': time.time() - start_time if 'start_time' in locals() else 0,
+                'file_path': file_path
+            }
+    
+    def consolidate_document_outputs(self, doc_name, doc_results, doc_output_folder, mode_name):
+        """Consolidate all page results into organized document output folder"""
+        print(f"📁 Consolidating outputs for document: {doc_name}")
+        
+        mode_config = get_execution_mode(mode_name)
+        enabled_tasks = mode_config['tasks']
+        
+        # Create consolidated task folders
+        for task_id in enabled_tasks:
+            consolidated_task_folder = os.path.join(doc_output_folder, task_id)
+            os.makedirs(consolidated_task_folder, exist_ok=True)
+            
+            # Create organized subfolders
+            deskewed_folder = os.path.join(consolidated_task_folder, "deskewed")
+            comparisons_folder = os.path.join(consolidated_task_folder, "comparisons") 
+            summaries_folder = os.path.join(consolidated_task_folder, "summaries")
+            
+            os.makedirs(deskewed_folder, exist_ok=True)
+            os.makedirs(comparisons_folder, exist_ok=True)
+            os.makedirs(summaries_folder, exist_ok=True)
+        
+        import shutil
+        
+        # Copy organized outputs from each page's temp folder
+        for page_result in doc_results:
+            if page_result['status'] != 'completed':
+                continue
+                
+            temp_folder = page_result.get('temp_folder')
+            filename = page_result['filename']
+            enabled_tasks = page_result.get('enabled_tasks', [])
+            
+            if not temp_folder or not os.path.exists(temp_folder):
+                continue
+            
+            for task_id in enabled_tasks:
+                task_temp_folder = os.path.join(temp_folder, task_id)
+                if not os.path.exists(task_temp_folder):
+                    continue
+                    
+                consolidated_task_folder = os.path.join(doc_output_folder, task_id)
+                
+                # Copy organized outputs
+                for subfolder in ['deskewed', 'comparisons', 'summaries']:
+                    src_subfolder = os.path.join(task_temp_folder, subfolder)
+                    dest_subfolder = os.path.join(consolidated_task_folder, subfolder)
+                    
+                    if os.path.exists(src_subfolder):
+                        # Copy all files from this page's subfolder
+                        for item in os.listdir(src_subfolder):
+                            src_file = os.path.join(src_subfolder, item)
+                            dest_file = os.path.join(dest_subfolder, item)
+                            if os.path.isfile(src_file):
+                                shutil.copy2(src_file, dest_file)
+        
+        print(f"✅ Consolidated outputs for document: {doc_name}")
+    
     def generate_comparison(self, original_path, processed_path, output_path):
         """Generate side-by-side comparison of original vs processed image"""
         try:
@@ -207,7 +358,7 @@ class IntelligentDocumentProcessor:
             
             processing_time = time.time() - start_time
             
-            # Copy final result to output folder
+            # Copy final result and organized task outputs to output folder
             output_result_path = None
             if result:
                 # Find the final output from the last successful task
@@ -222,9 +373,23 @@ class IntelligentDocumentProcessor:
                     final_result_path = os.path.join(file_output_folder, f"{os.path.splitext(filename)[0]}_result.png")
                     shutil.copy2(final_output, final_result_path)
                     output_result_path = final_result_path
+                
+                # Copy organized task outputs to output folder  
+                logger = pipeline.logger if pipeline else None
+                for task_id in enabled_tasks:
+                    if task_id in result and result[task_id].get('status') == 'completed':
+                        task_folder = os.path.join(file_temp_folder, task_id)
+                        if os.path.exists(task_folder):
+                            dest_task_folder = os.path.join(file_output_folder, task_id)
+                            if os.path.exists(dest_task_folder):
+                                shutil.rmtree(dest_task_folder)
+                            shutil.copytree(task_folder, dest_task_folder)
+                            if logger:
+                                logger.info(f"📁 Copied organized outputs: {task_id} → {dest_task_folder}")
+                            print(f"📁 Copied organized outputs: {task_id}")  # Also print to console
                     
-                    # Generate comparison image (original vs final result) if enabled
-                    if self.enable_comparisons:
+                # Generate comparison image (original vs final result) if enabled
+                if self.enable_comparisons:
                         comparison_path = os.path.join(file_output_folder, f"{os.path.splitext(filename)[0]}_comparison.png")
                         if self.generate_comparison(file_path, final_result_path, comparison_path):
                             print(f"📊 Generated comparison: {os.path.basename(comparison_path)}")
@@ -295,41 +460,65 @@ class IntelligentDocumentProcessor:
             print("❌ No input files found")
             return False
         
-        print(f"📄 Processing {len(input_files)} files in parallel...")
+        # Group files by source document
+        document_groups = self.group_files_by_document(input_files)
+        print(f"📁 Found {len(document_groups)} document(s) with {len(input_files)} total pages")
+        
+        for doc_name, pages in document_groups.items():
+            print(f"  📄 {doc_name}: {len(pages)} pages")
         
         start_time = time.time()
-        results = []
+        all_results = []
         
-        # Process files in parallel using ThreadPoolExecutor
-        with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            # Create partial function with mode_name
-            process_func = partial(self.process_single_file, mode_name=mode_name)
+        # Process each document group
+        for doc_name, document_pages in document_groups.items():
+            print(f"\n🔄 Processing document: {doc_name}")
             
-            # Submit all files for processing
-            future_to_file = {executor.submit(process_func, file_info): file_info 
-                             for file_info in input_files}
+            # Create consolidated output folder for this document
+            doc_output_folder = os.path.join(self.output_folder, doc_name)
+            os.makedirs(doc_output_folder, exist_ok=True)
             
-            # Collect results as they complete
-            for future in concurrent.futures.as_completed(future_to_file):
-                file_info = future_to_file[future]
-                try:
-                    result = future.result()
-                    results.append(result)
-                    
-                    if result['status'] == 'completed':
-                        print(f"✅ {result['filename']} completed in {result['duration']:.2f}s")
-                    else:
-                        print(f"❌ {result['filename']} failed: {result.get('error', 'Unknown error')}")
+            # Process pages in parallel for this document
+            with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+                # Create partial function with mode_name and document info
+                process_func = partial(self.process_single_file_consolidated, 
+                                     mode_name=mode_name, 
+                                     doc_name=doc_name,
+                                     doc_output_folder=doc_output_folder)
+                
+                # Submit all pages for processing
+                future_to_file = {executor.submit(process_func, file_info): file_info 
+                                 for file_info in document_pages}
+                
+                # Collect results as they complete
+                doc_results = []
+                for future in concurrent.futures.as_completed(future_to_file):
+                    file_info = future_to_file[future]
+                    try:
+                        result = future.result()
+                        doc_results.append(result)
+                        all_results.append(result)
                         
-                except Exception as e:
-                    filename = os.path.basename(file_info[1])
-                    print(f"❌ {filename} exception: {str(e)}")
-                    results.append({
-                        'filename': filename,
-                        'status': 'failed',
-                        'error': str(e),
-                        'duration': 0
-                    })
+                        if result['status'] == 'completed':
+                            print(f"✅ {result['filename']} completed in {result['duration']:.2f}s")
+                        else:
+                            print(f"❌ {result['filename']} failed: {result.get('error', 'Unknown error')}")
+                            
+                    except Exception as e:
+                        filename = os.path.basename(file_info[1])
+                        print(f"❌ {filename} exception: {str(e)}")
+                        doc_results.append({
+                            'filename': filename,
+                            'status': 'failed',
+                            'error': str(e),
+                            'duration': 0
+                        })
+                        all_results.append(doc_results[-1])
+            
+            # Consolidate outputs for this document
+            self.consolidate_document_outputs(doc_name, doc_results, doc_output_folder, mode_name)
+        
+        results = all_results
         
         total_time = time.time() - start_time
         

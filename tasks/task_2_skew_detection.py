@@ -40,7 +40,7 @@ class SkewDetectionTask:
             self.logger.info(f"🔄 Running {self.task_name} on {os.path.basename(input_file)}")
             
             # Create task-specific output folder
-            task_output = os.path.join(output_folder, "task2_skew_detection")
+            task_output = os.path.join(output_folder, self.task_id)
             os.makedirs(task_output, exist_ok=True)
             
             # Process based on file type
@@ -97,22 +97,31 @@ class SkewDetectionTask:
             # Calculate total time
             total_time = load_time + preprocess_time + detection_time + deskew_time
             
-            # Generate outputs
+            # Generate outputs with organized folder structure
             base_name = os.path.splitext(filename)[0]
             
-            # Save deskewed image
-            deskewed_path = os.path.join(output_folder, f"{base_name}_deskewed.png")
+            # Create organized subfolders
+            deskewed_folder = os.path.join(output_folder, "deskewed")
+            comparisons_folder = os.path.join(output_folder, "comparisons")
+            summaries_folder = os.path.join(output_folder, "summaries")
+            
+            os.makedirs(deskewed_folder, exist_ok=True)
+            os.makedirs(comparisons_folder, exist_ok=True)
+            os.makedirs(summaries_folder, exist_ok=True)
+            
+            # Save deskewed image in dedicated folder
+            deskewed_path = os.path.join(deskewed_folder, f"{base_name}.png")
             cv2.imwrite(deskewed_path, deskewed)
             self.logger.info(f"💾 Deskewed image saved: {deskewed_path}")
             
-            # Create and save comparison image
+            # Create and save comparison image in dedicated folder
             comparison = self._create_comparison_image(img, deskewed, filename, angle, total_time)
-            comparison_path = os.path.join(output_folder, f"{base_name}_comparison.png")
+            comparison_path = os.path.join(comparisons_folder, f"{base_name}_comparison.png")
             cv2.imwrite(comparison_path, comparison)
             self.logger.info(f"💾 Comparison image saved: {comparison_path}")
             
-            # Save processing summary
-            summary_path = os.path.join(output_folder, "processing_summary.csv")
+            # Save processing summary in dedicated folder
+            summary_path = os.path.join(summaries_folder, "processing_summary.csv")
             self._save_processing_summary(filename, angle, method, total_time, summary_path)
             
             return {
